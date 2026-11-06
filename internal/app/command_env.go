@@ -30,6 +30,25 @@ func printEnvironment(stateStore *store.Store, args []string, out io.Writer) err
 	if err != nil {
 		return err
 	}
+	projectEnvironment := make(map[string]string)
+	if useProject {
+		_, projectEnvironment, _, err = findProjectEnvironment()
+		if err != nil {
+			return err
+		}
+	}
+	previousProjectVariables := strings.Split(os.Getenv("SDK_PROJECT_ENV_VARS"), ",")
+	for _, name := range previousProjectVariables {
+		if validProjectEnvironmentName(name) {
+			if _, stillSet := projectEnvironment[name]; !stillSet {
+				if powershell {
+					_, _ = fmt.Fprintf(out, "Remove-Item Env:%s -ErrorAction SilentlyContinue\n", name)
+				} else {
+					_, _ = fmt.Fprintf(out, "unset %s\n", name)
+				}
+			}
+		}
+	}
 	pathEntries := make([]string, 0, len(model.Tools()))
 	activeTools := make(map[model.Tool]bool, len(targets))
 	for _, tool := range model.Tools() {
@@ -73,6 +92,12 @@ func printEnvironment(stateStore *store.Store, args []string, out io.Writer) err
 			_, _ = fmt.Fprintf(out, "export PATH=%q:$PATH\n", strings.Join(pathEntries, ":"))
 		}
 	}
+	for _, name := range sortedEnvironmentNames(projectEnvironment) {
+		writeProjectEnvironmentVariable(out, name, projectEnvironment[name], powershell)
+	}
+	if useProject || os.Getenv("SDK_PROJECT_ENV_VARS") != "" {
+		writeEnvironmentVariable(out, environmentVariable{name: "SDK_PROJECT_ENV_VARS", value: strings.Join(sortedEnvironmentNames(projectEnvironment), ",")}, powershell)
+	}
 	return nil
 }
 
@@ -82,6 +107,14 @@ func writeEnvironmentVariable(out io.Writer, variable environmentVariable, power
 	} else {
 		_, _ = fmt.Fprintf(out, "export %s=%q\n", variable.name, variable.value)
 	}
+}
+
+func writeProjectEnvironmentVariable(out io.Writer, name, value string, powershell bool) {
+	if powershell {
+		writeEnvironmentVariable(out, environmentVariable{name: name, value: value}, true)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "export %s='%s'\n", name, strings.ReplaceAll(value, "'", "'\\''"))
 }
 
 func powershellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

@@ -18,7 +18,7 @@ const projectVersionFile = ".sdk-version"
 
 func project(ctx context.Context, stateStore *store.Store, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: sdk project <init|set|unset|remove|list|install|status>")
+		return errors.New("usage: sdk project <init|set|unset|env|remove|list|install|status>")
 	}
 	switch args[0] {
 	case "init":
@@ -36,6 +36,8 @@ func project(ctx context.Context, stateStore *store.Store, args []string, out io
 			return errors.New("usage: sdk project install")
 		}
 		return installProject(ctx, stateStore, out)
+	case "env":
+		return projectEnvironment(args[1:], out)
 	case "unset":
 		if len(args) != 2 {
 			return errors.New("usage: sdk project unset <tool>")
@@ -57,7 +59,7 @@ func project(ctx context.Context, stateStore *store.Store, args []string, out io
 		}
 		return projectStatus(stateStore, out)
 	default:
-		return fmt.Errorf("unknown project command %q (use init, set, unset, remove, list, install, or status)", args[0])
+		return fmt.Errorf("unknown project command %q (use init, set, unset, env, remove, list, install, or status)", args[0])
 	}
 }
 
@@ -86,22 +88,89 @@ func unsetProjectVersion(toolName string, out io.Writer) error {
 		return err
 	}
 	path := filepath.Join(directory, projectVersionFile)
-	versions, err := readProjectVersions(path)
+	config, err := readProjectConfig(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("no %s in current directory", projectVersionFile)
 		}
 		return err
 	}
-	if _, found := versions[tool]; !found {
+	if _, found := config.versions[tool]; !found {
 		return fmt.Errorf("%s is not set in %s", tool, path)
 	}
-	delete(versions, tool)
-	if err := writeProjectVersions(path, versions); err != nil {
+	delete(config.versions, tool)
+	if err := writeProjectConfig(path, config); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "unset %s in %s\n", tool, path)
 	return nil
+}
+
+func projectEnvironment(args []string, out io.Writer) error {
+	if len(args) == 0 || len(args) == 1 && args[0] == "list" {
+		_, values, found, err := findProjectEnvironment()
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("no %s found in this directory or its parents", projectVersionFile)
+		}
+		for _, name := range sortedEnvironmentNames(values) {
+			_, _ = fmt.Fprintf(out, "%s=%s\n", name, values[name])
+		}
+		return nil
+	}
+	if len(args) == 3 && args[0] == "set" {
+		name, value := args[1], args[2]
+		if !validProjectEnvironmentName(name) || strings.ContainsAny(value, "\r\n\x00") {
+			return errors.New("usage: sdk project env set <name> <single-line-value>")
+		}
+		directory, err := currentWorkingDirectory()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(directory, projectVersionFile)
+		config, err := readProjectConfig(path)
+		if errors.Is(err, os.ErrNotExist) {
+			config = projectConfig{versions: make(map[model.Tool]string), environment: make(map[string]string)}
+		} else if err != nil {
+			return err
+		}
+		config.environment[name] = value
+		if err := writeProjectConfig(path, config); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "set project environment %s in %s\n", name, path)
+		return nil
+	}
+	if len(args) == 2 && args[0] == "unset" {
+		name := args[1]
+		if !validProjectEnvironmentName(name) {
+			return errors.New("usage: sdk project env unset <name>")
+		}
+		directory, err := currentWorkingDirectory()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(directory, projectVersionFile)
+		config, err := readProjectConfig(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no %s in current directory", projectVersionFile)
+		}
+		if err != nil {
+			return err
+		}
+		if _, found := config.environment[name]; !found {
+			return fmt.Errorf("%s is not set in %s", name, path)
+		}
+		delete(config.environment, name)
+		if err := writeProjectConfig(path, config); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "unset project environment %s in %s\n", name, path)
+		return nil
+	}
+	return errors.New("usage: sdk project env [list|set <name> <value>|unset <name>]")
 }
 
 func installProject(ctx context.Context, stateStore *store.Store, out io.Writer) error {
@@ -151,16 +220,16 @@ func initializeProject(stateStore *store.Store, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	versions := make(map[model.Tool]string)
+	config := projectConfig{versions: make(map[model.Tool]string), environment: make(map[string]string)}
 	for _, tool := range model.Tools() {
 		if version := state.Defaults[tool]; version != "" {
-			versions[tool] = version
+			config.versions[tool] = version
 		}
 	}
-	if len(versions) == 0 {
+	if len(config.versions) == 0 {
 		return errors.New("no default versions are set; use sdk default before sdk project init")
 	}
-	if err := writeProjectVersions(path, versions); err != nil {
+	if err := writeProjectConfig(path, config); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "created %s\n", path)
@@ -187,14 +256,14 @@ func setProjectVersion(stateStore *store.Store, toolName, version string, out io
 		return err
 	}
 	path := filepath.Join(directory, projectVersionFile)
-	versions, err := readProjectVersions(path)
+	config, err := readProjectConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
-		versions = make(map[model.Tool]string)
+		config = projectConfig{versions: make(map[model.Tool]string), environment: make(map[string]string)}
 	} else if err != nil {
 		return err
 	}
-	versions[tool] = version
-	if err := writeProjectVersions(path, versions); err != nil {
+	config.versions[tool] = version
+	if err := writeProjectConfig(path, config); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "set %s %s in %s\n", tool, version, path)
@@ -202,18 +271,25 @@ func setProjectVersion(stateStore *store.Store, toolName, version string, out io
 }
 
 func listProjectVersions(out io.Writer) error {
-	path, versions, found, err := findProjectVersions()
+	path, found, err := findProjectFile()
 	if err != nil {
 		return err
 	}
 	if !found {
 		return fmt.Errorf("no %s found in this directory or its parents", projectVersionFile)
 	}
+	config, err := readProjectConfig(path)
+	if err != nil {
+		return err
+	}
 	_, _ = fmt.Fprintln(out, path)
 	for _, tool := range model.Tools() {
-		if version := versions[tool]; version != "" {
+		if version := config.versions[tool]; version != "" {
 			_, _ = fmt.Fprintf(out, "%s=%s\n", tool, version)
 		}
+	}
+	for _, name := range sortedEnvironmentNames(config.environment) {
+		_, _ = fmt.Fprintf(out, "env.%s=%s\n", name, config.environment[name])
 	}
 	return nil
 }
@@ -293,45 +369,110 @@ func findProjectFile() (string, bool, error) {
 	}
 }
 
-func readProjectVersions(path string) (map[model.Tool]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	versions := make(map[model.Tool]string)
-	for lineNumber, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
-			return nil, fmt.Errorf("parse %s line %d: expected tool=version", path, lineNumber+1)
-		}
-		tool, err := parseTool(strings.TrimSpace(parts[0]))
-		if err != nil {
-			return nil, fmt.Errorf("parse %s line %d: %w", path, lineNumber+1, err)
-		}
-		if _, duplicate := versions[tool]; duplicate {
-			return nil, fmt.Errorf("parse %s line %d: duplicate %s", path, lineNumber+1, tool)
-		}
-		versions[tool] = strings.TrimSpace(parts[1])
-	}
-	return versions, nil
+type projectConfig struct {
+	versions    map[model.Tool]string
+	environment map[string]string
 }
 
-func writeProjectVersions(path string, versions map[model.Tool]string) error {
-	tools := make([]string, 0, len(versions))
-	for tool := range versions {
+func readProjectConfig(path string) (projectConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return projectConfig{}, err
+	}
+	config := projectConfig{versions: make(map[model.Tool]string), environment: make(map[string]string)}
+	for lineNumber, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		parts := strings.SplitN(trimmed, "=", 2)
+		if len(parts) != 2 {
+			return projectConfig{}, fmt.Errorf("parse %s line %d: expected tool=version or env.NAME=value", path, lineNumber+1)
+		}
+		key := strings.TrimSpace(parts[0])
+		if strings.HasPrefix(key, "env.") {
+			name := strings.TrimPrefix(key, "env.")
+			if !validProjectEnvironmentName(name) {
+				return projectConfig{}, fmt.Errorf("parse %s line %d: invalid environment variable name %q", path, lineNumber+1, name)
+			}
+			if _, duplicate := config.environment[name]; duplicate {
+				return projectConfig{}, fmt.Errorf("parse %s line %d: duplicate environment variable %s", path, lineNumber+1, name)
+			}
+			valueIndex := strings.Index(line, "=")
+			value := line[valueIndex+1:]
+			if strings.ContainsAny(value, "\r\n\x00") {
+				return projectConfig{}, fmt.Errorf("parse %s line %d: environment values must be single-line text", path, lineNumber+1)
+			}
+			config.environment[name] = value
+			continue
+		}
+		if strings.TrimSpace(parts[1]) == "" {
+			return projectConfig{}, fmt.Errorf("parse %s line %d: expected tool=version", path, lineNumber+1)
+		}
+		tool, err := parseTool(key)
+		if err != nil {
+			return projectConfig{}, fmt.Errorf("parse %s line %d: %w", path, lineNumber+1, err)
+		}
+		if _, duplicate := config.versions[tool]; duplicate {
+			return projectConfig{}, fmt.Errorf("parse %s line %d: duplicate %s", path, lineNumber+1, tool)
+		}
+		config.versions[tool] = strings.TrimSpace(parts[1])
+	}
+	return config, nil
+}
+
+func readProjectVersions(path string) (map[model.Tool]string, error) {
+	config, err := readProjectConfig(path)
+	return config.versions, err
+}
+
+func writeProjectConfig(path string, config projectConfig) error {
+	tools := make([]string, 0, len(config.versions))
+	for tool := range config.versions {
 		tools = append(tools, string(tool))
 	}
 	sort.Strings(tools)
 	lines := make([]string, 0, len(tools))
 	for _, name := range tools {
-		lines = append(lines, fmt.Sprintf("%s=%s", name, versions[model.Tool(name)]))
+		lines = append(lines, fmt.Sprintf("%s=%s", name, config.versions[model.Tool(name)]))
+	}
+	for _, name := range sortedEnvironmentNames(config.environment) {
+		lines = append(lines, fmt.Sprintf("env.%s=%s", name, config.environment[name]))
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 		return fmt.Errorf("write project file: %w", err)
 	}
 	return nil
+}
+
+func sortedEnvironmentNames(values map[string]string) []string {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func validProjectEnvironmentName(name string) bool {
+	if name == "" || strings.EqualFold(name, "SDK_HOME") || strings.EqualFold(name, "SDK_PROJECT_ENV_VARS") {
+		return false
+	}
+	for index, char := range name {
+		if char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || index > 0 && char >= '0' && char <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func findProjectEnvironment() (string, map[string]string, bool, error) {
+	path, found, err := findProjectFile()
+	if err != nil || !found {
+		return path, nil, found, err
+	}
+	config, err := readProjectConfig(path)
+	return path, config.environment, true, err
 }

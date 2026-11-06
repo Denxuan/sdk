@@ -10,6 +10,7 @@
 - 新增 `sdk project install`，按最近的 `.sdk-version` 安装缺少的工具版本且不修改全局默认。
 - 新增 `sdk clean`，清理未完成的工具下载文件。
 - 新增 `sdk project status`，检查项目固定版本是否已安装且可运行。
+- 支持在 `.sdk-version` 中维护项目环境变量，并通过 shell 集成在设置后、进入项目和离开项目时自动应用或清理。
 - 新增 Bash shell 初始化支持：`sdk setup bash`。
 - 新增 Windows PowerShell 初始化和环境输出支持，默认切换不再依赖 Windows 目录软链接权限。
 - `sdk doctor` 检查所有已登记版本的主程序，不再只检查当前默认版本。

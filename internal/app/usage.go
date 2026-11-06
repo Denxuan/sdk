@@ -27,6 +27,9 @@ Usage:
   sdk which <tool>                     Print the current tool executable path
   sdk project init                     Create .sdk-version from current defaults
   sdk project set <tool> <version>     Set a version in .sdk-version in the current directory
+  sdk project env [list]               Show environment variables in .sdk-version
+  sdk project env set <name> <value>   Set a project environment variable
+  sdk project env unset <name>         Remove a project environment variable
   sdk project install                  Install tool versions pinned in the nearest .sdk-version
   sdk project status                   Check pinned versions and their installations
   sdk project unset <tool>             Remove a tool version from .sdk-version in the current directory

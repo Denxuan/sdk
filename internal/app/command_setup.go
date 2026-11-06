@@ -158,7 +158,7 @@ sdk() {
       ;;
     project)
       case "$2" in
-        set|unset|remove|install)
+        set|unset|remove|install|env)
           if [ "$sdk_exit" -eq 0 ]; then
             _sdk_refresh_environment
           fi
@@ -218,7 +218,7 @@ sdk() {
       ;;
     project)
       case "$2" in
-        set|unset|remove|install)
+        set|unset|remove|install|env)
           if [ "$sdk_exit" -eq 0 ]; then
             _sdk_refresh_environment
           fi
@@ -253,7 +253,7 @@ function global:sdk {
     switch ($sdkArgs[0]) {
       { $_ -in @('default', 'use', 'install', 'update', 'uninstall') } { $refresh = $true }
       'project' {
-        if ($sdkArgs.Count -gt 1 -and $sdkArgs[1] -in @('set', 'unset', 'remove', 'install')) { $refresh = $true }
+        if ($sdkArgs.Count -gt 1 -and $sdkArgs[1] -in @('set', 'unset', 'remove', 'install', 'env')) { $refresh = $true }
       }
     }
   }

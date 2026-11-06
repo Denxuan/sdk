@@ -46,7 +46,7 @@ Windows PowerShell 下可以用 `go build -o sdk.exe .` 构建，再通过 `.\sd
 
 macOS/Linux 上 `sdk default` 会更新每个工具目录中的 `current` 软链接，例如 `~/.sdk/tools/java/current`；Windows 上默认版本保存在 SDK 状态中，不需要创建软链接。Java 安装目录会作为 `JAVA_HOME`，例如 `~/.sdk/tools/java/25.0.4/bin/java` 可直接执行。`sdk env` 在 Windows 输出 PowerShell 命令，其他系统输出 POSIX shell 命令。
 
-项目可用 `.sdk-version` 固定工具版本：`sdk project init` 从当前默认版本创建文件，`sdk project set <tool> <version>` 设置当前目录的版本，`sdk project install` 安装最近配置文件中缺少的版本但不改全局默认，`sdk project status` 检查版本是否已安装且主执行文件可运行，`sdk project unset <tool>` 移除单个工具版本，`sdk project remove` 删除当前目录或最近父目录中的配置文件。`sdk env --project` 可手动应用项目配置。
+项目可用 `.sdk-version` 固定工具版本并维护环境变量：`sdk project env set NODE_ENV development` 会写入 `env.NODE_ENV=development`，`sdk project env unset NODE_ENV` 移除变量，`sdk project env list` 查看变量。设置后，已执行 `sdk setup` 的 shell 会立即应用；进入或离开项目目录时也会自动切换和清理变量。未配置 shell 集成时，可用 `eval "$(sdk env --project)"` 手动应用；PowerShell 可运行 `Invoke-Expression ((sdk env --powershell --project) -join [Environment]::NewLine)`。`sdk project init` 从当前默认版本创建文件，`sdk project set <tool> <version>` 设置当前目录的版本，`sdk project install` 安装最近配置文件中缺少的版本但不改全局默认，`sdk project status` 检查版本是否已安装且主执行文件可运行，`sdk project unset <tool>` 移除单个工具版本，`sdk project remove` 删除当前目录或最近父目录中的配置文件。
 
 Rust 由官方 `rustup` 管理。执行 `sdk install rust <toolchain>` 时，如果系统没有 `rustup`，SDK 会自动下载安装 `rustup-init`；也可以直接透传命令，例如 `sdk rustup target add aarch64-apple-darwin`。
 
@@ -90,6 +90,7 @@ MCP 工具的名称保持英文，便于客户端稳定调用；工具描述、�
 | `sdk env [--project] [--powershell]` | 输出当前版本对应的环境变量与 `PATH` 设置；PowerShell 使用 `--powershell`。 |
 | `sdk clean` | 删除 SDK 工具目录中的未完成下载，不影响已安装版本。 |
 | `sdk project status` | 检查最近 `.sdk-version` 中的版本是否已安装且可运行。 |
+| `sdk project env [list]` / `sdk project env set <name> <value>` / `sdk project env unset <name>` | 查看、设置或移除项目环境变量，变量保存在 `.sdk-version` 的 `env.NAME=value` 行中。 |
 
 下载因网络中断失败后，重新执行同一 `sdk install` 或 `sdk update` 命令会尝试从已下载位置续传；如果下载源不支持 HTTP Range，会自动从头下载。完成后仍会校验官方 checksum。
 
