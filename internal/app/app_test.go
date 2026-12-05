@@ -145,7 +145,7 @@ func TestRemoteVersionLabelAddsLTSWithoutChangingVersionLookup(t *testing.T) {
 
 func TestRecommendedVersionPrefersLTS(t *testing.T) {
 	versions := []catalog.Version{{Number: "26.0.2"}, {Number: "25.0.4", LTS: true}, {Number: "21.0.12", LTS: true}}
-	if got := preferredVersion(versions); got != "25.0.4" {
+	if got := catalog.PreferredVersion(versions); got != "25.0.4" {
 		t.Fatalf("preferred version = %q", got)
 	}
 }
@@ -309,9 +309,9 @@ func TestDescribeUpdateCheck(t *testing.T) {
 
 func TestParseUpdateArgs(t *testing.T) {
 	for _, args := range [][]string{{"--check"}, {"go", "--check"}, {"--check", "go"}} {
-		tools, checkOnly, err := parseUpdateArgs(args)
-		if err != nil || !checkOnly || len(tools) > 1 {
-			t.Fatalf("parseUpdateArgs(%v) = %v, %t, %v", args, tools, checkOnly, err)
+		options, err := parseUpdateArgs(args)
+		if err != nil || !options.checkOnly || len(options.tools) > 1 {
+			t.Fatalf("parseUpdateArgs(%v) = %+v, %v", args, options, err)
 		}
 	}
 }

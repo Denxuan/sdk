@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"github.com/Denxuan/sdk/internal/catalog"
@@ -16,15 +15,32 @@ import (
 const remoteColumnWidth = 20
 
 func remote(ctx context.Context, stateStore *store.Store, args []string, out io.Writer) error {
-	refresh := len(args) == 2 && args[1] == "--refresh"
-	if len(args) != 1 && !refresh {
-		return errors.New("usage: sdk remote <tool> [--refresh]")
+	var refresh, includePre bool
+	var toolName string
+	for _, arg := range args {
+		switch arg {
+		case "--refresh":
+			refresh = true
+		case "--pre":
+			includePre = true
+		default:
+			if strings.HasPrefix(arg, "-") || toolName != "" {
+				return errors.New("usage: sdk remote <tool> [--refresh] [--pre]")
+			}
+			toolName = arg
+		}
 	}
-	tool, err := parseTool(args[0])
+	if toolName == "" {
+		return errors.New("usage: sdk remote <tool> [--refresh] [--pre]")
+	}
+	tool, err := parseTool(toolName)
 	if err != nil {
 		return err
 	}
-	client := catalog.NewWithCache(filepath.Join(stateStore.Home, "cache", "catalog"))
+	client, err := catalog.NewConfigured(stateStore.Home, includePre)
+	if err != nil {
+		return err
+	}
 	var versions []catalog.Version
 	if refresh {
 		versions, err = client.RefreshVersions(ctx, tool)
@@ -53,18 +69,22 @@ func formatRemoteVersions(out io.Writer, tool model.Tool, versions []catalog.Ver
 }
 
 func formatJavaRemoteVersions(out io.Writer, versions []catalog.Version, state model.State) {
-	var temurin, zulu []catalog.Version
+	groups := []string{"Eclipse Temurin Java"}
+	grouped := map[string][]catalog.Version{"Eclipse Temurin Java": nil}
 	for _, version := range versions {
-		if strings.HasSuffix(version.Number, "-zulu") {
-			zulu = append(zulu, version)
-		} else {
-			temurin = append(temurin, version)
+		title := catalog.JavaVendorTitle(version.Number)
+		if _, ok := grouped[title]; !ok {
+			groups = append(groups, title)
 		}
+		grouped[title] = append(grouped[title], version)
 	}
-	printRemoteHeaderName(out, "Eclipse Temurin Java")
-	printRemoteVersionRows(out, model.Java, temurin, state)
-	printRemoteHeaderName(out, "Azul Zulu Java")
-	printRemoteVersionRows(out, model.Java, zulu, state)
+	for _, title := range groups {
+		if len(grouped[title]) == 0 {
+			continue
+		}
+		printRemoteHeaderName(out, title)
+		printRemoteVersionRows(out, model.Java, grouped[title], state)
+	}
 	printRemoteLegend(out)
 }
 

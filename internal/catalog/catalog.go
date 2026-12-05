@@ -11,8 +11,10 @@ import (
 )
 
 type Client struct {
-	HTTP     *http.Client
-	CacheDir string
+	HTTP              *http.Client
+	CacheDir          string
+	IncludePrerelease bool
+	Rewrites          []Rewrite
 }
 
 type Artifact struct {
@@ -76,7 +78,7 @@ func (c *Client) fetchVersions(ctx context.Context, tool model.Tool) ([]Version,
 	case model.Gradle:
 		return c.gradleVersions(ctx)
 	case model.Rust:
-		return []Version{{Number: "stable"}}, nil
+		return []Version{{Number: "stable"}, {Number: "beta"}, {Number: "nightly"}}, nil
 	case model.Go:
 		return c.goVersions(ctx)
 	case model.NodeJS:

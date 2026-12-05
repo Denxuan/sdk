@@ -31,13 +31,14 @@ func (c *Client) gradleVersions(ctx context.Context) ([]Version, error) {
 	if err != nil {
 		return nil, err
 	}
-	versions := make([]string, 0, len(releases))
+	versions := make([]Version, 0, len(releases))
 	for _, release := range releases {
-		if release.Final && !release.Snapshot && !release.Nightly {
-			versions = append(versions, release.Version)
+		if !c.IncludePrerelease && (!release.Final || release.Snapshot || release.Nightly) {
+			continue
 		}
+		versions = append(versions, Version{Number: release.Version})
 	}
-	return stableVersions(versions), nil
+	return c.finishVersions(versions), nil
 }
 
 func (c *Client) gradleArtifact(ctx context.Context, version string) (Artifact, error) {
@@ -46,8 +47,9 @@ func (c *Client) gradleArtifact(ctx context.Context, version string) (Artifact, 
 		return Artifact{}, err
 	}
 	for _, release := range releases {
-		if release.Version == version && release.Final && release.Checksum != "" && release.DownloadURL != "" {
-			return Artifact{URL: release.DownloadURL, Checksum: installer.Checksum{Algorithm: "sha256", Value: release.Checksum}}, nil
+		stable := release.Final && !release.Snapshot && !release.Nightly
+		if release.Version == version && release.Checksum != "" && release.DownloadURL != "" && (stable || c.IncludePrerelease) {
+			return Artifact{URL: c.downloadURL(release.DownloadURL), Checksum: installer.Checksum{Algorithm: "sha256", Value: release.Checksum}}, nil
 		}
 	}
 	return Artifact{}, fmt.Errorf("no stable Gradle archive with checksum for %s", version)

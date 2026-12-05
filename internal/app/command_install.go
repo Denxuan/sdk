@@ -7,143 +7,79 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
 
 	"github.com/Denxuan/sdk/internal/catalog"
-	"github.com/Denxuan/sdk/internal/installer"
 	"github.com/Denxuan/sdk/internal/model"
-	"github.com/Denxuan/sdk/internal/rustup"
+	"github.com/Denxuan/sdk/internal/service"
 	"github.com/Denxuan/sdk/internal/store"
 )
 
-func install(ctx context.Context, stateStore *store.Store, args []string, out io.Writer, promptDefault bool) error {
-	toolName, version, existingPath, err := parseInstallArgs(args)
-	if err != nil {
-		return err
-	}
-	tool, err := parseTool(toolName)
-	if err != nil {
-		return err
-	}
-	if tool == model.Rust {
-		return installRust(ctx, stateStore, version, out, promptDefault)
-	}
-	if version == "" {
-		if existingPath != "" {
-			return errors.New("usage: sdk install <tool> <version> --path <directory>")
-		}
-		version, err = recommendedVersion(ctx, stateStore, tool)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(out, "selected %s %s\n", tool, version)
-	}
-	version = normalizeToolVersion(tool, version)
-	state, err := stateStore.Load()
-	if err != nil {
-		return err
-	}
-	if hasVersion(state.Installed[tool], version) {
-		return fmt.Errorf("%s %s is already registered", tool, version)
-	}
+type defaultChoice int
 
-	installPath := existingPath
-	managed := false
-	if installPath == "" {
-		artifact, err := catalog.New().Artifact(ctx, tool, version)
-		if err != nil {
-			return err
-		}
-		installPath = filepath.Join(stateStore.ToolsDir(), string(tool), version)
-		progress := newDownloadProgress(out, tool, version)
-		err = installer.New().WithProgress(progress.Update).WithRetry(progress.Retry).WithVerification(progress.Verify).Install(ctx, artifact.URL, installPath, artifact.Checksum)
-		progress.Finish()
-		if err != nil {
-			return err
-		}
-		managed = true
-		if tool == model.Java {
-			if err := installer.NormalizeJavaHome(installPath); err != nil {
-				_ = os.RemoveAll(installPath)
-				return err
-			}
-		}
-	} else if !isDirectory(installPath) {
-		return fmt.Errorf("installation path must be a directory: %s", installPath)
-	}
-	if err := validateInstallation(tool, installPath); err != nil {
-		if managed {
-			_ = os.RemoveAll(installPath)
-		}
-		return err
-	}
+const (
+	defaultPrompt defaultChoice = iota
+	defaultYes
+	defaultNo
+)
 
-	state.Installed[tool] = append(state.Installed[tool], model.InstalledVersion{Version: version, Path: installPath, Managed: managed, InstalledAt: time.Now().UTC()})
-	if err := stateStore.Save(state); err != nil {
-		if managed {
-			_ = os.RemoveAll(installPath)
-		}
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "installed %s %s at %s\n", tool, version, installPath)
-	if managed && promptDefault {
-		setAsDefault, err := askToSetDefault(out, os.Stdin, tool, version)
-		if err != nil {
-			return err
-		}
-		if setAsDefault {
-			return setDefault(ctx, stateStore, []string{string(tool), version}, out, os.Stdin)
-		}
-	}
-	return nil
+type installRequest struct {
+	tool              model.Tool
+	version           string
+	existingPath      string
+	includePrerelease bool
+	checksum          string
+	choice            defaultChoice
 }
 
-func installRust(ctx context.Context, stateStore *store.Store, version string, out io.Writer, promptDefault bool) error {
-	if version == "" {
-		version = "stable"
-	}
-	state, err := stateStore.Load()
+func installCommand(ctx context.Context, stateStore *store.Store, args []string, out io.Writer) error {
+	request, err := parseInstallArgs(args)
 	if err != nil {
 		return err
 	}
-	if hasVersion(state.Installed[model.Rust], version) {
-		return fmt.Errorf("rust %s is already registered", version)
-	}
-	toolchainPath, err := rustup.Install(ctx, out, version)
+	_, err = installWith(ctx, stateStore, request, out, os.Stdin)
+	return err
+}
+
+func installWith(ctx context.Context, stateStore *store.Store, request installRequest, out io.Writer, in io.Reader) (service.InstallResult, error) {
+	ops := service.NewOps(stateStore.Home, out)
+	result, err := ops.Install(ctx, service.InstallRequest{
+		Tool:              request.tool,
+		Version:           request.version,
+		ExistingPath:      request.existingPath,
+		IncludePrerelease: request.includePrerelease,
+		Checksum:          request.checksum,
+	})
 	if err != nil {
-		return err
+		return service.InstallResult{}, err
 	}
-	if err := validateInstallation(model.Rust, toolchainPath); err != nil {
-		return err
+	if request.choice == defaultNo || (!result.OfferDefault && request.choice != defaultYes) {
+		return result, nil
 	}
-	state.Installed[model.Rust] = append(state.Installed[model.Rust], model.InstalledVersion{Version: version, Path: toolchainPath, Managed: false, InstalledAt: time.Now().UTC()})
-	if err := stateStore.Save(state); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "installed rust %s at %s\n", version, toolchainPath)
-	if promptDefault {
-		setAsDefault, err := askToSetDefault(out, os.Stdin, model.Rust, version)
+	setAsDefault := request.choice == defaultYes
+	if request.choice == defaultPrompt {
+		setAsDefault, err = askToSetDefault(out, in, result.Tool, result.Version)
 		if err != nil {
-			return err
-		}
-		if setAsDefault {
-			return setDefault(ctx, stateStore, []string{string(model.Rust), version}, out, os.Stdin)
+			return result, err
 		}
 	}
-	return nil
+	if !setAsDefault {
+		return result, nil
+	}
+	change, err := ops.SetDefault(ctx, result.Tool, result.Version)
+	if err != nil || request.choice != defaultPrompt || !change.PreviousFound || !supportsConfigurationMigration(result.Tool) {
+		return result, err
+	}
+	migrate, err := askToMigrateConfiguration(out, in, result.Tool, change.PreviousVersion, result.Version)
+	if err != nil || !migrate {
+		return result, err
+	}
+	migrateToolConfiguration(ctx, result.Tool, change.PreviousPath, change.Path, out)
+	return result, nil
 }
 
 func normalizeToolVersion(tool model.Tool, version string) string {
-	if tool != model.Java {
-		return version
-	}
-	if !strings.Contains(version, "-") {
-		return version + "-tem"
-	}
-	return version
+	return catalog.NormalizeVersion(tool, version)
 }
 
 func askToSetDefault(out io.Writer, in io.Reader, tool model.Tool, version string) (bool, error) {
@@ -163,73 +99,54 @@ func isAffirmative(answer string) bool {
 	return normalized == "y" || normalized == "yes"
 }
 
-func parseInstallArgs(args []string) (tool, version, path string, err error) {
+func parseInstallArgs(args []string) (installRequest, error) {
+	var request installRequest
 	positionals := make([]string, 0, 2)
 	for index := 0; index < len(args); index++ {
-		if args[index] != "--path" {
+		switch args[index] {
+		case "--path":
+			if index+1 == len(args) || request.existingPath != "" {
+				return installRequest{}, errors.New("usage: sdk install <tool> [version] [--path <directory>] [--default|--no-default] [--pre]")
+			}
+			index++
+			request.existingPath = args[index]
+		case "--default":
+			if request.choice == defaultNo {
+				return installRequest{}, errors.New("--default and --no-default cannot be used together")
+			}
+			request.choice = defaultYes
+		case "--no-default":
+			if request.choice == defaultYes {
+				return installRequest{}, errors.New("--default and --no-default cannot be used together")
+			}
+			request.choice = defaultNo
+		case "--pre":
+			request.includePrerelease = true
+		default:
+			if strings.HasPrefix(args[index], "-") {
+				return installRequest{}, errors.New("usage: sdk install <tool> [version] [--path <directory>] [--default|--no-default] [--pre]")
+			}
 			positionals = append(positionals, args[index])
-			continue
 		}
-		if index+1 == len(args) || path != "" {
-			return "", "", "", errors.New("usage: sdk install <tool> <version> [--path <directory>]")
-		}
-		index++
-		path = args[index]
 	}
 	if len(positionals) < 1 || len(positionals) > 2 {
-		return "", "", "", errors.New("usage: sdk install <tool> [version] [--path <directory>]")
+		return installRequest{}, errors.New("usage: sdk install <tool> [version] [--path <directory>] [--default|--no-default] [--pre]")
 	}
-	if len(positionals) == 2 {
-		version = positionals[1]
-	}
-	return positionals[0], version, path, nil
-}
-
-func recommendedVersion(ctx context.Context, stateStore *store.Store, tool model.Tool) (string, error) {
-	versions, err := catalog.NewWithCache(filepath.Join(stateStore.Home, "cache", "catalog")).Versions(ctx, tool)
+	tool, err := parseTool(positionals[0])
 	if err != nil {
-		return "", err
+		return installRequest{}, err
 	}
-	if version := preferredVersion(versions); version != "" {
-		return version, nil
+	request.tool = tool
+	if len(positionals) == 2 {
+		request.version = positionals[1]
 	}
-	return "", fmt.Errorf("no stable %s versions are available", tool)
+	return request, nil
 }
-
-func preferredVersion(versions []catalog.Version) string {
-	for _, version := range versions {
-		if version.LTS && strings.HasSuffix(version.Number, "-tem") {
-			return version.Number
-		}
-	}
-	for _, version := range versions {
-		if version.LTS {
-			return version.Number
-		}
-	}
-	if len(versions) > 0 {
-		return versions[0].Number
-	}
-	return ""
-}
-
-func isDirectory(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
 
 func validateInstallation(tool model.Tool, root string) error {
-	path := filepath.Join(installationBinPath(tool, root), executableName(tool))
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("installation is missing %s: %w", path, err)
-	}
-	if info.IsDir() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
-		return fmt.Errorf("installation executable is not runnable: %s", path)
-	}
-	return nil
+	return service.ValidateInstallation(tool, root)
 }
 
 func installationBinPath(tool model.Tool, root string) string {
-	if tool == model.NodeJS && runtime.GOOS == "windows" {
-		return root
-	}
-	return filepath.Join(root, "bin")
+	return service.BinPath(tool, root)
 }

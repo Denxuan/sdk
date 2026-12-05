@@ -24,7 +24,7 @@ func (c *Client) nodeVersions(ctx context.Context) ([]Version, error) {
 	for _, release := range response {
 		versions = append(versions, Version{Number: strings.TrimPrefix(release.Version, "v"), LTS: nodeLTS(release.LTS)})
 	}
-	return stableReleases(versions), nil
+	return c.finishVersions(versions), nil
 }
 
 func nodeLTS(value json.RawMessage) bool {
@@ -41,7 +41,7 @@ func (c *Client) nodeArtifact(ctx context.Context, version string) (Artifact, er
 		extension = "zip"
 	}
 	filename := fmt.Sprintf("node-v%s-%s-%s.%s", version, osName, runtime.GOARCH, extension)
-	baseURL := fmt.Sprintf("https://nodejs.org/dist/v%s", version)
+	baseURL := c.downloadURL(fmt.Sprintf("https://nodejs.org/dist/v%s", version))
 	manifest, err := c.getText(ctx, baseURL+"/SHASUMS256.txt")
 	if err != nil {
 		return Artifact{}, err

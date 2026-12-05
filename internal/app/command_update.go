@@ -12,16 +12,25 @@ import (
 	"github.com/Denxuan/sdk/internal/catalog"
 	"github.com/Denxuan/sdk/internal/model"
 	"github.com/Denxuan/sdk/internal/rustup"
+	"github.com/Denxuan/sdk/internal/service"
 	"github.com/Denxuan/sdk/internal/store"
 )
 
+type updateOptions struct {
+	tools      []string
+	checkOnly  bool
+	includePre bool
+	choice     defaultChoice
+	prune      bool
+}
+
 func update(ctx context.Context, stateStore *store.Store, args []string, out io.Writer) error {
-	targetArgs, checkOnly, err := parseUpdateArgs(args)
+	options, err := parseUpdateArgs(args)
 	if err != nil {
 		return err
 	}
 
-	targets, err := updateTargets(stateStore, targetArgs)
+	targets, err := updateTargets(stateStore, options.tools)
 	if err != nil {
 		return err
 	}
@@ -31,36 +40,51 @@ func update(ctx context.Context, stateStore *store.Store, args []string, out io.
 	}
 
 	for _, tool := range targets {
-		if checkOnly {
-			if err := checkUpdateTool(ctx, stateStore, tool, out); err != nil {
+		if options.checkOnly {
+			if err := checkUpdateTool(ctx, stateStore, tool, options.includePre, out); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := updateTool(ctx, stateStore, tool, out); err != nil {
+		if err := updateTool(ctx, stateStore, tool, options, out); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func parseUpdateArgs(args []string) ([]string, bool, error) {
-	toolArgs := make([]string, 0, 1)
-	checkOnly := false
+func parseUpdateArgs(args []string) (updateOptions, error) {
+	var options updateOptions
+	usage := "usage: sdk update [tool] [--check] [--pre] [--default|--no-default] [--prune]"
 	for _, arg := range args {
-		if arg == "--check" {
-			if checkOnly {
-				return nil, false, errors.New("usage: sdk update [tool] [--check]")
+		switch arg {
+		case "--check":
+			if options.checkOnly {
+				return updateOptions{}, errors.New(usage)
 			}
-			checkOnly = true
-			continue
+			options.checkOnly = true
+		case "--pre":
+			options.includePre = true
+		case "--prune":
+			options.prune = true
+		case "--default":
+			if options.choice == defaultNo {
+				return updateOptions{}, errors.New("--default and --no-default cannot be used together")
+			}
+			options.choice = defaultYes
+		case "--no-default":
+			if options.choice == defaultYes {
+				return updateOptions{}, errors.New("--default and --no-default cannot be used together")
+			}
+			options.choice = defaultNo
+		default:
+			if strings.HasPrefix(arg, "-") || len(options.tools) == 1 {
+				return updateOptions{}, errors.New(usage)
+			}
+			options.tools = append(options.tools, arg)
 		}
-		if strings.HasPrefix(arg, "-") || len(toolArgs) == 1 {
-			return nil, false, errors.New("usage: sdk update [tool] [--check]")
-		}
-		toolArgs = append(toolArgs, arg)
 	}
-	return toolArgs, checkOnly, nil
+	return options, nil
 }
 
 func updateTargets(stateStore *store.Store, args []string) ([]model.Tool, error) {
@@ -85,7 +109,7 @@ func updateTargets(stateStore *store.Store, args []string) ([]model.Tool, error)
 	return targets, nil
 }
 
-func updateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, out io.Writer) error {
+func updateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, options updateOptions, out io.Writer) error {
 	if tool == model.Rust {
 		if err := rustup.Update(ctx, out); err != nil {
 			return err
@@ -93,7 +117,8 @@ func updateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, o
 		_, _ = fmt.Fprintln(out, "updated rust toolchains")
 		return nil
 	}
-	version, err := recommendedVersion(ctx, stateStore, tool)
+	ops := service.NewOps(stateStore.Home, out)
+	version, err := ops.Recommended(ctx, tool, options.includePre)
 	if err != nil {
 		return err
 	}
@@ -107,14 +132,20 @@ func updateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, o
 	}
 	previousVersions := state.Installed[tool]
 	_, _ = fmt.Fprintf(out, "updating %s to %s\n", tool, version)
-	if err := install(ctx, stateStore, []string{string(tool), version}, out, true); err != nil {
+	if _, err := installWith(ctx, stateStore, installRequest{tool: tool, version: version, includePrerelease: options.includePre, choice: options.choice}, out, os.Stdin); err != nil {
 		return err
+	}
+	if options.prune {
+		return removeOldVersions(stateStore, tool, version, previousVersions, out)
+	}
+	if options.choice != defaultPrompt {
+		return nil
 	}
 	return offerOldVersionCleanup(stateStore, tool, version, previousVersions, out, os.Stdin)
 }
 
-func checkUpdateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, out io.Writer) error {
-	latest, err := recommendedVersion(ctx, stateStore, tool)
+func checkUpdateTool(ctx context.Context, stateStore *store.Store, tool model.Tool, includePre bool, out io.Writer) error {
+	latest, err := service.NewOps(stateStore.Home, out).Recommended(ctx, tool, includePre)
 	if err != nil {
 		return err
 	}
@@ -168,6 +199,25 @@ func offerOldVersionCleanup(stateStore *store.Store, tool model.Tool, newVersion
 		if !isAffirmative(answer) {
 			continue
 		}
+		if err := removeManagedFiles(stateStore, item.Path); err != nil {
+			return err
+		}
+		_, remaining, _ := removeVersion(state.Installed[tool], item.Version)
+		state.Installed[tool] = remaining
+		if err := stateStore.Save(state); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "removed old %s version: %s\n", tool, item.Version)
+	}
+	return nil
+}
+
+func removeOldVersions(stateStore *store.Store, tool model.Tool, newVersion string, previous []model.InstalledVersion, out io.Writer) error {
+	state, err := stateStore.Load()
+	if err != nil {
+		return err
+	}
+	for _, item := range oldManagedVersions(previous, newVersion, state.Defaults[tool]) {
 		if err := removeManagedFiles(stateStore, item.Path); err != nil {
 			return err
 		}

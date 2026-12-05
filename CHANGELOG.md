@@ -4,6 +4,20 @@
 
 `sdk` 是一个面向 Java、Maven、Maven mvnd、Gradle、Rust、Go 和 Node.js 的开发工具版本管理命令行程序。
 
+## 0.2.3
+
+- `sdk exec` 用当前项目环境运行命令；钉住但未安装的版本不再让整个环境刷新失败。
+- shell 初始化优先使用 `PATH` 中的 `sdk`，并支持 fish。
+- `sdk install` / `sdk update` 增加 `--default`、`--no-default` 和 `--pre`；`sdk update --prune` 删除旧的托管版本。
+- `sdk list`、`sdk current`、`sdk doctor`、`sdk project status` 支持 `--json`。`sdk list` 显示安装目录大小。
+- `java 21`、`node 22`、`go 1.26` 这类版本线会解析到该线上最新稳定版。Rust 远程列表包含 stable、beta、nightly。
+- `sdk project import` 读取 SDKMAN、nvm、Go toolchain、Gradle Wrapper 和 Maven Wrapper。父子目录的 `.sdk-version` 会合并，`.sdk-version.local` 提供本地覆盖。
+- `sdk project lock` 把官方校验和写入项目文件，安装时校验不一致会失败。
+- `$SDK_HOME/config.json` 可配置 Go、Node.js、Maven、Gradle、mvnd 和 GitHub 下载镜像。
+- Java 增加 Corretto、GraalVM、Liberica、Microsoft Build 和 Semeru。
+- MCP 增加 `sdk_install`、`sdk_set_default`、`sdk_uninstall` 和 `sdk_update`，修改操作需要 `confirm: true`。
+- 增加 `sdk completion`、`sdk prune` 和 `sdk prompt`。
+
 ## 未发布
 
 - 下载中断后保留未完成归档；下次安装或更新通过 HTTP Range 从已下载位置续传，完成后仍校验官方 checksum。
@@ -108,7 +122,6 @@
 
 ## 后续建议
 
-- 下载缓存。
-- 安装后的可执行文件验证。
-- 远程版本索引缓存。
-- 项目级 `.sdk.json` 版本配置。
+- Windows CMD 的 shell 集成。
+- 通过 MCP 迁移 Node.js 全局包和 Maven 配置。
+- 在 `PATH` 中放置 shim，使未加载 shell 钩子的进程也能解析项目版本。

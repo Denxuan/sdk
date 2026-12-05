@@ -6,35 +6,35 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
 
-	"github.com/Denxuan/sdk/internal/installer"
 	"github.com/Denxuan/sdk/internal/model"
-	"github.com/Denxuan/sdk/internal/rustup"
+	"github.com/Denxuan/sdk/internal/service"
 	"github.com/Denxuan/sdk/internal/store"
 )
 
 func list(stateStore *store.Store, args []string, out io.Writer) error {
-	if len(args) > 1 {
-		return errors.New("usage: sdk list [tool]")
+	toolName, asJSON, err := parseToolFlag(args, "--json", "usage: sdk list [tool] [--json]")
+	if err != nil {
+		return err
 	}
 	state, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
 	tools := model.Tools()
-	if len(args) == 1 {
-		tool, err := parseTool(args[0])
+	if toolName != "" {
+		tool, err := parseTool(toolName)
 		if err != nil {
 			return err
 		}
 		tools = []model.Tool{tool}
 	}
+	if asJSON {
+		return writeJSON(out, installedJSON(state, tools))
+	}
 	for _, tool := range tools {
-		if len(args) == 0 && len(state.Installed[tool]) == 0 {
+		if toolName == "" && len(state.Installed[tool]) == 0 {
 			continue
 		}
 		printInstalledVersions(out, tool, state.Installed[tool], state.Defaults[tool])
@@ -55,23 +55,31 @@ func printInstalledVersions(out io.Writer, tool model.Tool, installed []model.In
 		if item.Version == defaultVersion {
 			marker = "*"
 		}
-		_, _ = fmt.Fprintf(out, "  %s %s  %s\n", marker, item.Version, item.Path)
+		size := ""
+		if bytes, err := directorySize(item.Path); err == nil && bytes > 0 {
+			size = "  " + formatSize(bytes)
+		}
+		_, _ = fmt.Fprintf(out, "  %s %s  %s%s\n", marker, item.Version, item.Path, size)
 	}
 }
 
 func current(stateStore *store.Store, args []string, out io.Writer) error {
-	if len(args) > 1 {
-		return errors.New("usage: sdk current [tool]")
+	toolName, asJSON, err := parseToolFlag(args, "--json", "usage: sdk current [tool] [--json]")
+	if err != nil {
+		return err
 	}
 	state, err := stateStore.Load()
 	if err != nil {
 		return err
 	}
-	if len(args) == 0 {
+	if asJSON {
+		return writeJSON(out, currentJSON(state, toolName))
+	}
+	if toolName == "" {
 		printCurrentVersions(out, state)
 		return nil
 	}
-	tool, err := parseTool(args[0])
+	tool, err := parseTool(toolName)
 	if err != nil {
 		return err
 	}
@@ -108,46 +116,16 @@ func setDefault(ctx context.Context, stateStore *store.Store, args []string, out
 	if err != nil {
 		return err
 	}
-	state, err := stateStore.Load()
-	if err != nil {
+	ops := service.NewOps(stateStore.Home, out)
+	change, err := ops.SetDefault(ctx, tool, args[1])
+	if err != nil || !change.PreviousFound || !supportsConfigurationMigration(tool) {
 		return err
 	}
-	if !hasVersion(state.Installed[tool], args[1]) {
-		args[1] = normalizeToolVersion(tool, args[1])
-	}
-	if !hasVersion(state.Installed[tool], args[1]) {
-		return fmt.Errorf("%s %s is not installed", tool, args[1])
-	}
-	if tool == model.Rust {
-		if err := rustup.Default(ctx, out, args[1]); err != nil {
-			return err
-		}
-	}
-	previousVersion := state.Defaults[tool]
-	previousInstallation, hasPreviousInstallation := findInstallation(state.Installed[tool], previousVersion)
-	state.Defaults[tool] = args[1]
-	if err := stateStore.Save(state); err != nil {
+	migrate, err := askToMigrateConfiguration(out, in, tool, change.PreviousVersion, change.Version)
+	if err != nil || !migrate {
 		return err
 	}
-	installation, _ := findInstallation(state.Installed[tool], args[1])
-	if tool == model.Java && installation.Managed {
-		if err := installer.NormalizeJavaHome(installation.Path); err != nil {
-			return fmt.Errorf("normalize Java installation: %w", err)
-		}
-	}
-	if err := stateStore.SetCurrent(tool, installation.Path); err != nil {
-		return fmt.Errorf("update current %s link: %w", tool, err)
-	}
-	_, _ = fmt.Fprintf(out, "default %s set to %s\n", tool, args[1])
-	if hasPreviousInstallation && previousVersion != args[1] && supportsConfigurationMigration(tool) {
-		migrate, err := askToMigrateConfiguration(out, in, tool, previousVersion, args[1])
-		if err != nil {
-			return err
-		}
-		if migrate {
-			migrateToolConfiguration(ctx, tool, previousInstallation.Path, installation.Path, out)
-		}
-	}
+	migrateToolConfiguration(ctx, tool, change.PreviousPath, change.Path, out)
 	return nil
 }
 
@@ -175,38 +153,7 @@ func uninstall(stateStore *store.Store, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	state, err := stateStore.Load()
-	if err != nil {
-		return err
-	}
-	version := args[1]
-	isDefault := state.Defaults[tool] == version
-	removed, remaining, found := removeVersion(state.Installed[tool], version)
-	if !found {
-		return fmt.Errorf("%s %s is not installed", tool, version)
-	}
-	if tool == model.Rust {
-		if err := rustup.Uninstall(context.Background(), out, version); err != nil {
-			return err
-		}
-	}
-	if isDefault {
-		if err := stateStore.RemoveCurrent(tool); err != nil {
-			return err
-		}
-		delete(state.Defaults, tool)
-	}
-	if removed.Managed {
-		if err := removeManagedFiles(stateStore, removed.Path); err != nil {
-			return err
-		}
-	}
-	state.Installed[tool] = remaining
-	if err := stateStore.Save(state); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "uninstalled %s %s\n", tool, version)
-	return nil
+	return service.NewOps(stateStore.Home, out).Uninstall(context.Background(), tool, args[1])
 }
 
 func removeVersion(installed []model.InstalledVersion, version string) (model.InstalledVersion, []model.InstalledVersion, bool) {
@@ -222,14 +169,7 @@ func removeVersion(installed []model.InstalledVersion, version string) (model.In
 }
 
 func removeManagedFiles(stateStore *store.Store, path string) error {
-	relativePath, err := filepath.Rel(stateStore.ToolsDir(), path)
-	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("refusing to delete unmanaged path %s", path)
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return fmt.Errorf("remove installed files: %w", err)
-	}
-	return nil
+	return service.RemoveManagedFiles(stateStore, path)
 }
 
 func hasVersion(installed []model.InstalledVersion, version string) bool {

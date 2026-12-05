@@ -3,15 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/Denxuan/sdk/internal/catalog"
 	"github.com/Denxuan/sdk/internal/model"
+	"github.com/Denxuan/sdk/internal/project"
 	"github.com/Denxuan/sdk/internal/store"
 )
 
@@ -49,9 +48,12 @@ type Available struct {
 }
 
 type Project struct {
-	Found    bool                  `json:"found"`
-	File     string                `json:"file,omitempty"`
-	Versions map[model.Tool]string `json:"versions"`
+	Found       bool                  `json:"found"`
+	File        string                `json:"file,omitempty"`
+	Files       []string              `json:"files,omitempty"`
+	Versions    map[model.Tool]string `json:"versions"`
+	Checksums   map[model.Tool]string `json:"checksums,omitempty"`
+	Environment map[string]string     `json:"environment,omitempty"`
 }
 
 type Doctor struct {
@@ -190,29 +192,14 @@ func (s *ReadService) ProjectVersions(directory string) (Project, error) {
 			return Project{}, err
 		}
 	}
-	directory, err := filepath.Abs(directory)
+	resolved, err := project.Resolve(directory)
 	if err != nil {
 		return Project{}, err
 	}
-	for {
-		path := filepath.Join(directory, ".sdk-version")
-		data, readErr := os.ReadFile(path)
-		if readErr == nil {
-			versions, parseErr := parseProject(data)
-			if parseErr != nil {
-				return Project{}, fmt.Errorf("parse %s: %w", path, parseErr)
-			}
-			return Project{Found: true, File: path, Versions: versions}, nil
-		}
-		if !errors.Is(readErr, os.ErrNotExist) {
-			return Project{}, readErr
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return Project{Found: false, Versions: map[model.Tool]string{}}, nil
-		}
-		directory = parent
+	if resolved.Config.Versions == nil {
+		resolved.Config.Versions = map[model.Tool]string{}
 	}
+	return Project{Found: resolved.Found, File: resolved.Primary(), Files: resolved.Files, Versions: resolved.Config.Versions, Checksums: resolved.Config.Checksums, Environment: resolved.Config.Environment}, nil
 }
 
 func (s *ReadService) StateJSON() ([]byte, error) {
@@ -264,26 +251,6 @@ func (s *ReadService) DoctorReport() (Doctor, error) {
 		}
 	}
 	return report, nil
-}
-
-func parseProject(data []byte) (map[model.Tool]string, error) {
-	result := make(map[model.Tool]string)
-	for lineNumber, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
-			return nil, fmt.Errorf("line %d must be tool=version", lineNumber+1)
-		}
-		tool := model.Tool(strings.TrimSpace(parts[0]))
-		if !tool.Valid() {
-			return nil, fmt.Errorf("line %d has unsupported tool %q", lineNumber+1, tool)
-		}
-		result[tool] = strings.TrimSpace(parts[1])
-	}
-	return result, nil
 }
 
 func find(installed []model.InstalledVersion, version string) (model.InstalledVersion, bool) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 
 	"github.com/Denxuan/sdk/internal/buildinfo"
 	"github.com/Denxuan/sdk/internal/model"
@@ -11,12 +12,16 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Server exposes SDK's read-only state through the Model Context Protocol.
+// Server exposes SDK state through the Model Context Protocol.
+// Changes require confirm=true. dry_run returns the plan without writing.
 type Server struct {
 	read *service.ReadService
+	ops  *service.Ops
 }
 
-func NewServer(home string) *Server { return &Server{read: service.NewRead(home)} }
+func NewServer(home string) *Server {
+	return &Server{read: service.NewRead(home), ops: service.NewOps(home, os.Stderr)}
+}
 
 type toolInput struct {
 	Tool *string `json:"tool,omitempty" jsonschema:"工具名称 / Tool name: java, nodejs, maven, mvnd, gradle, rust, or go."`
@@ -60,6 +65,10 @@ func (s *Server) protocolServer() *sdkmcp.Server {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_doctor", Description: "执行只读的 SDK 安装、链接和环境健康检查。/ Run read-only SDK installation, link, and environment health checks."}, s.doctor)
 	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_state", Description: "返回 SDK 的本地状态快照，包括默认版本和已安装版本。/ Return the local SDK state snapshot, including defaults and installed versions."}, s.state)
 	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_check_updates", Description: "检查已安装工具是否有更新的正式稳定版本。/ Check whether installed tools have newer stable official releases."}, s.checkUpdates)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_install", Description: "安装工具版本。dry_run 只返回计划；实际安装必须 confirm=true。/ Install a tool version. dry_run returns the plan; a real install requires confirm=true."}, s.install)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_set_default", Description: "设置全局默认版本。dry_run 只返回计划；实际切换必须 confirm=true。/ Set the global default version. dry_run returns the plan; switching requires confirm=true."}, s.setDefault)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_uninstall", Description: "卸载一个 SDK 管理的版本。dry_run 只返回计划；实际卸载必须 confirm=true。/ Uninstall one SDK-managed version. dry_run returns the plan; removal requires confirm=true."}, s.uninstall)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_update", Description: "把已安装工具更新到推荐稳定版本。dry_run 只返回计划；实际更新必须 confirm=true。/ Update installed tools to the recommended stable release. dry_run returns the plan; updating requires confirm=true."}, s.update)
 
 	server.AddResource(serverResource("sdk://state", "SDK 状态 / SDK state", "当前 SDK 状态 / Current SDK state", "application/json"), s.resourceState)
 	server.AddResource(serverResource("sdk://current", "当前版本 / Current versions", "当前正在使用的工具版本 / Currently active SDK versions", "application/json"), s.resourceCurrent)

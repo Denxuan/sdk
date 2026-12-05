@@ -18,11 +18,11 @@ func (c *Client) goVersions(ctx context.Context) ([]Version, error) {
 	if err := c.getJSON(ctx, goReleasesURL, &response); err != nil {
 		return nil, err
 	}
-	versions := make([]string, 0, len(response))
+	versions := make([]Version, 0, len(response))
 	for _, release := range response {
-		versions = append(versions, strings.TrimPrefix(release.Version, "go"))
+		versions = append(versions, Version{Number: strings.TrimPrefix(release.Version, "go")})
 	}
-	return stableVersions(versions), nil
+	return c.finishVersions(versions), nil
 }
 
 func (c *Client) goArtifact(ctx context.Context, version string) (Artifact, error) {
@@ -45,7 +45,7 @@ func (c *Client) goArtifact(ctx context.Context, version string) (Artifact, erro
 		}
 		for _, file := range release.Files {
 			if file.OS == runtime.GOOS && file.Arch == runtime.GOARCH && file.Kind == "archive" && file.SHA256 != "" {
-				return Artifact{URL: "https://go.dev/dl/" + file.Filename, Checksum: installer.Checksum{Algorithm: "sha256", Value: file.SHA256}}, nil
+				return Artifact{URL: c.downloadURL("https://go.dev/dl/" + file.Filename), Checksum: installer.Checksum{Algorithm: "sha256", Value: file.SHA256}}, nil
 			}
 		}
 	}

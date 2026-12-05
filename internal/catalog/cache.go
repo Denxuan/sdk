@@ -16,7 +16,7 @@ type versionCache struct {
 }
 
 func (c *Client) readVersionsCache(tool model.Tool) ([]Version, time.Time, error) {
-	data, err := os.ReadFile(filepath.Join(c.CacheDir, string(tool)+".json"))
+	data, err := os.ReadFile(c.versionCachePath(tool))
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -51,9 +51,17 @@ func (c *Client) writeVersionsCache(tool model.Tool, versions []Version) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	destination := filepath.Join(c.CacheDir, string(tool)+".json")
+	destination := c.versionCachePath(tool)
 	if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return os.Rename(file.Name(), destination)
+}
+
+func (c *Client) versionCachePath(tool model.Tool) string {
+	name := string(tool)
+	if c.IncludePrerelease {
+		name += "-pre"
+	}
+	return filepath.Join(c.CacheDir, name+".json")
 }

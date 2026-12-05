@@ -104,7 +104,7 @@ func TestUniqueExcludesPrereleaseVersions(t *testing.T) {
 }
 
 func TestJavaAssetsURLRequestsOneLatestRelease(t *testing.T) {
-	got := javaAssetsURL(26, "mac", "aarch64")
+	got := javaAssetsURL(26, "mac", "aarch64", "ga")
 	for _, expected := range []string{"feature_releases/26/ga", "architecture=aarch64", "page_size=1", "sort_order=DESC"} {
 		if !strings.Contains(got, expected) {
 			t.Errorf("URL does not contain %q: %s", expected, got)

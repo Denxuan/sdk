@@ -11,16 +11,24 @@ import (
 
 	"github.com/Denxuan/sdk/internal/model"
 	"github.com/Denxuan/sdk/internal/rustup"
+	"github.com/Denxuan/sdk/internal/service"
 	"github.com/Denxuan/sdk/internal/store"
 )
 
 func doctor(stateStore *store.Store, args []string, out io.Writer) error {
-	if len(args) != 0 {
-		return errors.New("usage: sdk doctor")
+	asJSON := false
+	for _, arg := range args {
+		if arg == "--json" && !asJSON {
+			asJSON = true
+			continue
+		}
+		return errors.New("usage: sdk doctor [--json]")
 	}
 
-	report := &doctorReport{out: out}
-	_, _ = fmt.Fprintln(out, "SDK doctor")
+	report := &doctorReport{out: out, json: asJSON}
+	if !asJSON {
+		_, _ = fmt.Fprintln(out, "SDK doctor")
+	}
 	report.checkDirectory("SDK home", stateStore.Home)
 
 	state, err := stateStore.Load()
@@ -63,6 +71,9 @@ func doctor(stateStore *store.Store, args []string, out io.Writer) error {
 		checkEnvironment(report, stateStore, tool, installation)
 	}
 
+	if asJSON {
+		return report.writeJSON()
+	}
 	report.summary()
 	return report.result()
 }
@@ -178,46 +189,11 @@ func checkEnvironment(report *doctorReport, stateStore *store.Store, tool model.
 }
 
 func executableName(tool model.Tool) string {
-	return executableNames(tool)[0]
+	return service.ExecutableName(tool)
 }
 
 func executableNames(tool model.Tool) []string {
-	var names []string
-	switch tool {
-	case model.Java:
-		names = []string{"java"}
-	case model.Maven:
-		names = []string{"mvn"}
-	case model.MVND:
-		names = []string{"mvnd"}
-	case model.Gradle:
-		names = []string{"gradle"}
-	case model.Rust:
-		names = []string{"rustc", "cargo"}
-	case model.Go:
-		names = []string{"go"}
-	case model.NodeJS:
-		names = []string{"node", "npm", "npx"}
-	default:
-		names = []string{string(tool)}
-	}
-	if runtime.GOOS == "windows" {
-		for index, name := range names {
-			switch tool {
-			case model.Maven, model.MVND, model.NodeJS:
-				if name != "node" {
-					names[index] = name + ".cmd"
-				} else {
-					names[index] += ".exe"
-				}
-			case model.Gradle:
-				names[index] += ".bat"
-			default:
-				names[index] += ".exe"
-			}
-		}
-	}
-	return names
+	return service.ExecutableNames(tool)
 }
 
 func pathContains(pathValue, expected string) bool {
@@ -232,24 +208,54 @@ func pathContains(pathValue, expected string) bool {
 
 type doctorReport struct {
 	out      io.Writer
+	json     bool
 	passed   int
 	warnings int
 	errors   int
+	checks   []doctorCheck
+}
+
+type doctorCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+func (r *doctorReport) record(name, status, detail string) {
+	r.checks = append(r.checks, doctorCheck{Name: name, Status: status, Detail: detail})
+	if r.json {
+		return
+	}
+	switch status {
+	case "warn":
+		_, _ = fmt.Fprintf(r.out, "[WARN] %s: %s\n", name, detail)
+	case "error":
+		_, _ = fmt.Fprintf(r.out, "[FAIL] %s: %s\n", name, detail)
+	default:
+		_, _ = fmt.Fprintf(r.out, "[OK]   %s: %s\n", name, detail)
+	}
 }
 
 func (r *doctorReport) ok(name, detail string) {
 	r.passed++
-	_, _ = fmt.Fprintf(r.out, "[OK]   %s: %s\n", name, detail)
+	r.record(name, "ok", detail)
 }
 
 func (r *doctorReport) warn(name, detail string) {
 	r.warnings++
-	_, _ = fmt.Fprintf(r.out, "[WARN] %s: %s\n", name, detail)
+	r.record(name, "warn", detail)
 }
 
 func (r *doctorReport) error(name, detail string) {
 	r.errors++
-	_, _ = fmt.Fprintf(r.out, "[FAIL] %s: %s\n", name, detail)
+	r.record(name, "error", detail)
+}
+
+func (r *doctorReport) writeJSON() error {
+	if err := writeJSON(r.out, map[string]any{"passed": r.passed, "warnings": r.warnings, "errors": r.errors, "checks": r.checks}); err != nil {
+		return err
+	}
+	return r.result()
 }
 
 func (r *doctorReport) checkDirectory(name, path string) {

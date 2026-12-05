@@ -45,7 +45,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	case "which":
 		return printToolExecutable(stateStore, args[1:], out)
 	case "project":
-		return project(ctx, stateStore, args[1:], out)
+		return projectCommand(ctx, stateStore, args[1:], out)
 	case "setup":
 		return setupShell(stateStore, args[1:], out)
 	case "list":
@@ -60,7 +60,15 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return uninstall(stateStore, args[1:], out)
 	case "install":
-		return install(ctx, stateStore, args[1:], out, true)
+		return installCommand(ctx, stateStore, args[1:], out)
+	case "exec":
+		return execCommand(ctx, stateStore, args[1:], out)
+	case "completion":
+		return completion(args[1:], out)
+	case "prune":
+		return prune(stateStore, args[1:], out, os.Stdin)
+	case "prompt":
+		return prompt(stateStore, args[1:], out)
 	case "update":
 		return update(ctx, stateStore, args[1:], out)
 	case "remote", "available":

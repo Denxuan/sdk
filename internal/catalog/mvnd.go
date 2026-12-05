@@ -26,7 +26,11 @@ func (c *Client) mvndVersions(ctx context.Context) ([]Version, error) {
 			versions = append(versions, match[1])
 		}
 	}
-	return stableVersions(versions), nil
+	releases := make([]Version, 0, len(versions))
+	for _, version := range versions {
+		releases = append(releases, Version{Number: version})
+	}
+	return c.finishVersions(releases), nil
 }
 
 func (c *Client) mvndArtifact(ctx context.Context, version string) (Artifact, error) {
@@ -35,7 +39,7 @@ func (c *Client) mvndArtifact(ctx context.Context, version string) (Artifact, er
 		return Artifact{}, err
 	}
 	name := fmt.Sprintf("maven-mvnd-%s-%s.tar.gz", version, platform)
-	url := mvndReleasesURL + version + "/" + name
+	url := c.downloadURL(mvndReleasesURL + version + "/" + name)
 	checksumText, err := c.getText(ctx, url+".sha256")
 	if err != nil {
 		return Artifact{}, err

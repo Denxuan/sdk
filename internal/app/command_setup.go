@@ -22,11 +22,14 @@ const (
 
 func setupShell(stateStore *store.Store, args []string, out io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: sdk setup <bash|zsh|powershell>")
+		return errors.New("usage: sdk setup <bash|zsh|fish|powershell>")
 	}
 	shell := args[0]
-	if runtime.GOOS == "windows" && shell != "powershell" || runtime.GOOS != "windows" && shell != "bash" && shell != "zsh" {
-		return errors.New("sdk setup supports Bash/Zsh on macOS/Linux and PowerShell on Windows")
+	switch {
+	case runtime.GOOS == "windows" && shell != "powershell":
+		return errors.New("sdk setup supports Bash, Zsh, and fish on macOS/Linux and PowerShell on Windows")
+	case runtime.GOOS != "windows" && shell != "bash" && shell != "zsh" && shell != "fish":
+		return errors.New("sdk setup supports Bash, Zsh, and fish on macOS/Linux and PowerShell on Windows")
 	}
 	binary, err := os.Executable()
 	if err != nil {
@@ -42,6 +45,9 @@ func setupShell(stateStore *store.Store, args []string, out io.Writer) error {
 	}
 	if shell == "powershell" {
 		return setupPowerShell(sdkHome, home, binary, out)
+	}
+	if shell == "fish" {
+		return setupFish(sdkHome, home, binary, out)
 	}
 	configName, initName := "."+shell+"rc", shellInitFile(shell)
 	initPath := filepath.Join(sdkHome, initName)
@@ -73,10 +79,13 @@ func writeShellInitScript(path, shell, binary string) error {
 		return fmt.Errorf("create SDK home: %w", err)
 	}
 	script := zshScript(binary)
-	if shell == "bash" {
+	switch shell {
+	case "bash":
 		script = bashScript(binary)
-	} else if shell == "powershell" {
+	case "powershell":
 		script = powershellScript(binary)
+	case "fish":
+		script = fishScript(binary)
 	}
 	if err := os.WriteFile(path, []byte(script), 0644); err != nil {
 		return fmt.Errorf("write %s initialization script: %w", shell, err)
@@ -90,10 +99,13 @@ func addShellInitialization(configPath, sdkHome, shell string) error {
 		return fmt.Errorf("read %s configuration: %w", shell, err)
 	}
 	block := zshInitialization(sdkHome)
-	if shell == "bash" {
+	switch shell {
+	case "bash":
 		block = bashInitialization(sdkHome)
-	} else if shell == "powershell" {
+	case "powershell":
 		block = powershellInitialization(sdkHome)
+	case "fish":
+		block = fishInitialization(sdkHome)
 	}
 	updated := replaceInitializationBlock(string(contents), block)
 	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
@@ -135,11 +147,45 @@ fi
 `, setupStart, sdkHome, zshInitFile, zshInitFile, setupEnd)
 }
 
+func setupFish(sdkHome, home, binary string, out io.Writer) error {
+	initPath := filepath.Join(sdkHome, "init.fish")
+	if err := writeShellInitScript(initPath, "fish", binary); err != nil {
+		return err
+	}
+	configDir := os.Getenv("XDG_CONFIG_HOME")
+	if configDir == "" {
+		configDir = filepath.Join(home, ".config")
+	}
+	configPath := filepath.Join(configDir, "fish", "config.fish")
+	if err := addShellInitialization(configPath, sdkHome, "fish"); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "Created sdk shell script at %s\n", initPath)
+	_, _ = fmt.Fprintf(out, "Added sdk initialization to %s\n", configPath)
+	_, _ = fmt.Fprintln(out, "Open a new fish shell to apply the environment.")
+	return nil
+}
+
+func fishInitialization(sdkHome string) string {
+	return fmt.Sprintf("%s\nset -gx SDK_HOME %s\nsource %s\n%s\n",
+		setupStart, fishQuote(sdkHome), fishQuote(filepath.Join(sdkHome, "init.fish")), setupEnd)
+}
+
 func zshScript(binary string) string {
 	return fmt.Sprintf(`typeset -U path
 
+_sdk_executable() {
+  local bin
+  bin=$(whence -p sdk 2>/dev/null || true)
+  if [[ -n $bin ]]; then
+    print -r -- "$bin"
+  else
+    print -r -- %q
+  fi
+}
+
 _sdk_refresh_environment() {
-  eval "$(%q env --project)"
+  eval "$("$(_sdk_executable)" env --project)"
 }
 
 autoload -Uz add-zsh-hook
@@ -147,18 +193,18 @@ add-zsh-hook -d chpwd _sdk_refresh_environment 2>/dev/null
 add-zsh-hook chpwd _sdk_refresh_environment
 
 sdk() {
-  %q "$@"
+  "$(_sdk_executable)" "$@"
   local sdk_exit=$?
 
   case "$1" in
-    default|use|install|update|uninstall)
+    default|use|install|update|uninstall|prune|exec)
       if [ "$sdk_exit" -eq 0 ]; then
         _sdk_refresh_environment
       fi
       ;;
     project)
       case "$2" in
-        set|unset|remove|install|env)
+        set|unset|remove|install|env|import|lock|local)
           if [ "$sdk_exit" -eq 0 ]; then
             _sdk_refresh_environment
           fi
@@ -171,7 +217,7 @@ sdk() {
 }
 
 _sdk_refresh_environment
-`, binary, binary)
+`, binary)
 }
 
 func bashInitialization(sdkHome string) string {
@@ -190,8 +236,18 @@ func powershellInitialization(sdkHome string) string {
 }
 
 func bashScript(binary string) string {
-	return fmt.Sprintf(`_sdk_refresh_environment() {
-  eval "$(%q env --project)"
+	return fmt.Sprintf(`_sdk_executable() {
+  local bin
+  bin=$(type -P sdk 2>/dev/null || true)
+  if [ -n "$bin" ]; then
+    printf '%%s\n' "$bin"
+  else
+    printf '%%s\n' %q
+  fi
+}
+
+_sdk_refresh_environment() {
+  eval "$("$(_sdk_executable)" env --project)"
 }
 
 _sdk_check_directory() {
@@ -207,18 +263,18 @@ case ";${PROMPT_COMMAND-};" in
 esac
 
 sdk() {
-  %q "$@"
+  "$(_sdk_executable)" "$@"
   local sdk_exit=$?
 
   case "$1" in
-    default|use|install|update|uninstall)
+    default|use|install|update|uninstall|prune|exec)
       if [ "$sdk_exit" -eq 0 ]; then
         _sdk_refresh_environment
       fi
       ;;
     project)
       case "$2" in
-        set|unset|remove|install|env)
+        set|unset|remove|install|env|import|lock|local)
           if [ "$sdk_exit" -eq 0 ]; then
             _sdk_refresh_environment
           fi
@@ -232,13 +288,17 @@ sdk() {
 
 _SDK_LAST_PWD=$PWD
 _sdk_refresh_environment
-`, binary, binary)
+`, binary)
 }
 
 func powershellScript(binary string) string {
-	return fmt.Sprintf(`$global:__sdkExecutable = %s
+	return fmt.Sprintf(`function global:Get-SdkExecutable {
+  $cmd = Get-Command sdk -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd) { return $cmd.Source }
+  return %s
+}
 function global:Update-SdkEnvironment {
-  $output = & $global:__sdkExecutable env --powershell --project
+  $output = & (Get-SdkExecutable) env --powershell --project
   if ($LASTEXITCODE -eq 0) {
     Invoke-Expression ($output -join [Environment]::NewLine)
   }
@@ -246,14 +306,14 @@ function global:Update-SdkEnvironment {
 
 function global:sdk {
   $sdkArgs = @($args)
-  & $global:__sdkExecutable @sdkArgs
+  & (Get-SdkExecutable) @sdkArgs
   $sdkExit = $LASTEXITCODE
   $refresh = $false
   if ($sdkArgs.Count -gt 0) {
     switch ($sdkArgs[0]) {
-      { $_ -in @('default', 'use', 'install', 'update', 'uninstall') } { $refresh = $true }
+      { $_ -in @('default', 'use', 'install', 'update', 'uninstall', 'prune', 'exec') } { $refresh = $true }
       'project' {
-        if ($sdkArgs.Count -gt 1 -and $sdkArgs[1] -in @('set', 'unset', 'remove', 'install', 'env')) { $refresh = $true }
+        if ($sdkArgs.Count -gt 1 -and $sdkArgs[1] -in @('set', 'unset', 'remove', 'install', 'env', 'import', 'lock', 'local')) { $refresh = $true }
       }
     }
   }
@@ -278,6 +338,45 @@ if (-not $global:__sdkPromptInstalled) {
 $global:__sdkLastLocation = (Get-Location).Path
 Update-SdkEnvironment
 `, powershellQuote(binary))
+}
+
+func fishScript(binary string) string {
+	return fmt.Sprintf(`function _sdk_executable
+  set -l bin (command -s sdk 2>/dev/null)
+  if test -n "$bin"
+    echo $bin
+  else
+    echo %s
+  end
+end
+
+function _sdk_refresh_environment --on-variable PWD
+  set -l bin (_sdk_executable)
+  $bin env --fish --project | source
+end
+
+function sdk
+  set -l bin (_sdk_executable)
+  $bin $argv
+  set -l sdk_exit $status
+  switch $argv[1]
+    case default use install update uninstall prune exec
+      if test $sdk_exit -eq 0
+        _sdk_refresh_environment
+      end
+    case project
+      switch $argv[2]
+        case set unset remove install env import lock local
+          if test $sdk_exit -eq 0
+            _sdk_refresh_environment
+          end
+      end
+  end
+  return $sdk_exit
+end
+
+_sdk_refresh_environment
+`, fishQuote(binary))
 }
 
 func replaceInitializationBlock(contents, block string) string {

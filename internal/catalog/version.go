@@ -43,6 +43,34 @@ func stableReleases(values []Version) []Version {
 	return releases
 }
 
+func allReleases(values []Version) []Version {
+	byNumber := make(map[string]Version, len(values))
+	for _, version := range values {
+		if version.Number == "" {
+			continue
+		}
+		_, found := byNumber[version.Number]
+		if !found || version.LTS {
+			byNumber[version.Number] = version
+		}
+	}
+	releases := make([]Version, 0, len(byNumber))
+	for _, release := range byNumber {
+		releases = append(releases, release)
+	}
+	sort.Slice(releases, func(i, j int) bool {
+		return versionCompare(releases[i].Number, releases[j].Number) > 0
+	})
+	return releases
+}
+
+func (c *Client) finishVersions(values []Version) []Version {
+	if c != nil && c.IncludePrerelease {
+		return allReleases(values)
+	}
+	return stableReleases(values)
+}
+
 func stableVersions(values []string) []Version {
 	releases := make([]Version, 0, len(values))
 	for _, value := range values {
