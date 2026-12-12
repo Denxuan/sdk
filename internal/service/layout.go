@@ -2,75 +2,12 @@ package service
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 
-	"github.com/Denxuan/sdk/internal/installer"
 	"github.com/Denxuan/sdk/internal/model"
 )
-
-type downloadProgress struct {
-	out     io.Writer
-	tool    model.Tool
-	version string
-	active  bool
-}
-
-func newDownloadProgress(out io.Writer, tool model.Tool, version string) *downloadProgress {
-	if out == nil {
-		out = io.Discard
-	}
-	return &downloadProgress{out: out, tool: tool, version: version}
-}
-
-func (p *downloadProgress) Update(progress installer.Progress) {
-	p.active = true
-	if progress.Total > 0 {
-		percent := progress.Downloaded * 100 / progress.Total
-		_, _ = fmt.Fprintf(p.out, "\rDownloading %s %s: %3d%% (%s / %s)", p.tool, p.version, percent, formatBytes(progress.Downloaded), formatBytes(progress.Total))
-		return
-	}
-	_, _ = fmt.Fprintf(p.out, "\rDownloading %s %s: %s", p.tool, p.version, formatBytes(progress.Downloaded))
-}
-
-func (p *downloadProgress) Finish() {
-	if p.active {
-		_, _ = fmt.Fprintln(p.out)
-	}
-}
-
-func (p *downloadProgress) Retry(attempt, total int, err error) {
-	if p.active {
-		_, _ = fmt.Fprintln(p.out)
-	}
-	_, _ = fmt.Fprintf(p.out, "Download interrupted; retrying %s %s (%d/%d): %v\n", p.tool, p.version, attempt, total, err)
-}
-
-func (p *downloadProgress) Verify(checksum installer.Checksum) {
-	if p.active {
-		_, _ = fmt.Fprintln(p.out)
-	}
-	_, _ = fmt.Fprintf(p.out, "Verifying %s checksum for %s %s...\n", checksum.Algorithm, p.tool, p.version)
-}
-
-func formatBytes(value int64) string {
-	if value < 1024 {
-		return fmt.Sprintf("%d B", value)
-	}
-	units := []string{"KB", "MB", "GB", "TB"}
-	size := float64(value)
-	unit := "B"
-	for _, name := range units {
-		size /= 1024
-		unit = name
-		if size < 1024 {
-			break
-		}
-	}
-	return fmt.Sprintf("%.1f %s", size, unit)
-}
 
 func BinPath(tool model.Tool, root string) string {
 	if tool == model.NodeJS && runtime.GOOS == "windows" {

@@ -18,6 +18,10 @@
 - MCP 增加 `sdk_install`、`sdk_set_default`、`sdk_uninstall` 和 `sdk_update`，修改操作需要 `confirm: true`。
 - 增加 `sdk completion`、`sdk prune` 和 `sdk prompt`。
 
+## 0.2.4
+
+- 在终端中安装或更新时显示带动画的下载进度和校验状态；输出被重定向时仍使用单行文本。
+
 ## 未发布
 
 - 下载中断后保留未完成归档；下次安装或更新通过 HTTP Range 从已下载位置续传，完成后仍校验官方 checksum。
