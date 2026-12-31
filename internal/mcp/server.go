@@ -70,6 +70,7 @@ func (s *Server) protocolServer() *sdkmcp.Server {
 	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_uninstall", Description: "卸载一个 SDK 管理的版本。dry_run 只返回计划；实际卸载必须 confirm=true。/ Uninstall one SDK-managed version. dry_run returns the plan; removal requires confirm=true."}, s.uninstall)
 	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_update", Description: "把已安装工具更新到推荐稳定版本。dry_run 只返回计划；实际更新必须 confirm=true。/ Update installed tools to the recommended stable release. dry_run returns the plan; updating requires confirm=true."}, s.update)
 
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "sdk_finish_update", Description: "Preview or confirm migration, default switch and optional removal of the previous managed default."}, s.finishUpdate)
 	server.AddResource(serverResource("sdk://state", "SDK 状态 / SDK state", "当前 SDK 状态 / Current SDK state", "application/json"), s.resourceState)
 	server.AddResource(serverResource("sdk://current", "当前版本 / Current versions", "当前正在使用的工具版本 / Currently active SDK versions", "application/json"), s.resourceCurrent)
 	server.AddResource(serverResource("sdk://doctor", "健康检查 / Doctor report", "SDK 安装和环境健康报告 / SDK installation and environment health report", "application/json"), s.resourceDoctor)

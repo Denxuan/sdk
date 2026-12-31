@@ -232,11 +232,5 @@ func removeOldVersions(stateStore *store.Store, tool model.Tool, newVersion stri
 }
 
 func oldManagedVersions(installed []model.InstalledVersion, newVersion, defaultVersion string) []model.InstalledVersion {
-	candidates := make([]model.InstalledVersion, 0, len(installed))
-	for _, item := range installed {
-		if item.Managed && item.Version != newVersion && item.Version != defaultVersion {
-			candidates = append(candidates, item)
-		}
-	}
-	return candidates
+	return service.OldManagedVersions(installed, newVersion, defaultVersion)
 }

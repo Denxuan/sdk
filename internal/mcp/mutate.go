@@ -175,3 +175,25 @@ func requiredTool(value string) (model.Tool, error) {
 	}
 	return *tool, nil
 }
+
+type finishInput struct {
+	Tool     string `json:"tool"`
+	Version  string `json:"version"`
+	Previous string `json:"previous"`
+	Migrate  bool   `json:"migrate,omitempty"`
+	Prune    bool   `json:"prune,omitempty"`
+	DryRun   bool   `json:"dry_run,omitempty"`
+	Confirm  bool   `json:"confirm,omitempty"`
+}
+
+func (s *Server) finishUpdate(ctx context.Context, _ *sdkmcp.CallToolRequest, in finishInput) (*sdkmcp.CallToolResult, service.Plan, error) {
+	if err := confirmChange(in.DryRun, in.Confirm); err != nil {
+		return nil, service.Plan{}, err
+	}
+	tool, err := requiredTool(in.Tool)
+	if err != nil {
+		return nil, service.Plan{}, err
+	}
+	plan, err := s.ops.FinishUpdate(ctx, tool, in.Previous, in.Version, in.Migrate, in.Prune, in.DryRun)
+	return nil, plan, err
+}

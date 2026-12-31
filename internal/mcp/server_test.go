@@ -85,3 +85,11 @@ func TestInstallRequiresConfirmation(t *testing.T) {
 		t.Fatalf("dry run failed: %#v", planned.Content)
 	}
 }
+
+func TestFinishRequiresExplicitConfirmation(t *testing.T) {
+	s := NewServer(t.TempDir())
+	_, _, err := s.finishUpdate(context.Background(), nil, finishInput{Tool: "nodejs", Version: "2", Previous: "1", Prune: true})
+	if err == nil || !strings.HasPrefix(err.Error(), "confirmation_required:") {
+		t.Fatalf("unexpected %v", err)
+	}
+}

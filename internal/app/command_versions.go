@@ -125,8 +125,7 @@ func setDefault(ctx context.Context, stateStore *store.Store, args []string, out
 	if err != nil || !migrate {
 		return err
 	}
-	migrateToolConfiguration(ctx, tool, change.PreviousPath, change.Path, out)
-	return nil
+	return service.MigrateToolConfiguration(ctx, tool, change.PreviousPath, change.Path, out)
 }
 
 func supportsConfigurationMigration(tool model.Tool) bool {

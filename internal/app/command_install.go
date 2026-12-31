@@ -74,8 +74,7 @@ func installWith(ctx context.Context, stateStore *store.Store, request installRe
 	if err != nil || !migrate {
 		return result, err
 	}
-	migrateToolConfiguration(ctx, result.Tool, change.PreviousPath, change.Path, out)
-	return result, nil
+	return result, service.MigrateToolConfiguration(ctx, result.Tool, change.PreviousPath, change.Path, out)
 }
 
 func normalizeToolVersion(tool model.Tool, version string) string {

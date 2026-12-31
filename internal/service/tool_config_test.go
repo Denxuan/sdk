@@ -1,4 +1,4 @@
-package app
+package service
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ func TestMigrateMavenConfigurationPreservesNewDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	migrateToolConfiguration(context.Background(), model.Maven, source, destination, &out)
+	MigrateToolConfiguration(context.Background(), model.Maven, source, destination, &out)
 	data, err := os.ReadFile(filepath.Join(destination, "conf", "settings.xml"))
 	if err != nil {
 		t.Fatal(err)
